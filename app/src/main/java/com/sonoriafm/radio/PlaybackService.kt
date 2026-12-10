@@ -115,8 +115,10 @@ class PlaybackService : MediaLibraryService() {
         val button = CommandButton.Builder(
             if (liked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED
         )
-            .setDisplayName("Me gusta")
-            .setSessionCommand(SessionCommand(CMD_LIKE, Bundle.EMPTY))
+            // Cada estado es una acción distinta: algunas pantallas de coche no redibujan el
+            // corazón si solo cambia el icono de la misma acción.
+            .setDisplayName(if (liked) "Ya te gusta" else "Me gusta")
+            .setSessionCommand(SessionCommand(if (liked) CMD_LIKED else CMD_LIKE, Bundle.EMPTY))
             .build()
         s.setCustomLayout(ImmutableList.of(button))
     }
@@ -124,6 +126,9 @@ class PlaybackService : MediaLibraryService() {
     private fun likeCurrent() {
         val id = currentTrackId() ?: return
         if (likedIds.contains(id)) return
+        // El corazón se rellena al tocarlo, sin esperar al servidor; si el voto falla, se vacía.
+        likedIds.add(id)
+        updateLikeButton()
         io.execute {
             try {
                 val (code, _) = RadioApi.likes(this, JSONObject().put("trackId", id))
@@ -132,6 +137,8 @@ class PlaybackService : MediaLibraryService() {
                         likedIds.add(id)
                         updateLikeButton()
                     } else {
+                        likedIds.remove(id)
+                        updateLikeButton()
                         toast(
                             if (code == 429) "Hoy se ha llegado al tope de votos sin cuenta. Prueba mañana."
                             else "No se ha podido contar el voto"
@@ -139,7 +146,11 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
             } catch (e: Exception) {
-                main.post { toast("Sin conexión: el voto no se ha contado") }
+                main.post {
+                    likedIds.remove(id)
+                    updateLikeButton()
+                    toast("Sin conexión: el voto no se ha contado")
+                }
             }
         }
     }
@@ -320,6 +331,7 @@ class PlaybackService : MediaLibraryService() {
         MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
             .buildUpon()
             .add(SessionCommand(CMD_LIKE, Bundle.EMPTY))
+            .add(SessionCommand(CMD_LIKED, Bundle.EMPTY))
             .add(SessionCommand(CMD_SLEEP, Bundle.EMPTY))
             .build()
 
@@ -389,6 +401,10 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<SessionResult> {
             if (customCommand.customAction == CMD_LIKE) {
                 likeCurrent()
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            // Ya votada: no hay nada que hacer (un voto por canción y semana).
+            if (customCommand.customAction == CMD_LIKED) {
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
             if (customCommand.customAction == CMD_SLEEP) {
@@ -669,6 +685,7 @@ class PlaybackService : MediaLibraryService() {
         const val FAV_PREFIX = "fav:"
         const val TOP_PREFIX = "top:"
         private const val CMD_LIKE = "com.sonoriafm.radio.LIKE"
+        private const val CMD_LIKED = "com.sonoriafm.radio.LIKED"
         const val CMD_SLEEP = "com.sonoriafm.radio.SLEEP"
         private const val SYNC_EVERY_MS = 30_000L
         private const val GRACE_AFTER_TRANSITION_MS = 25_000L
